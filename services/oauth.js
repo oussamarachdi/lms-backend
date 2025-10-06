@@ -1,93 +1,76 @@
 const { google } = require("googleapis");
-const fs = require("fs");
-const path = require("path");
 require("dotenv").config();
-
-const TOKENS_PATH = path.join(__dirname, "..", "tokens.json"); // local fallback only
-
-const scopes = [
-  "https://www.googleapis.com/auth/spreadsheets",
-  // "https://www.googleapis.com/auth/drive.file", // add if you need Drive file access
-];
 
 function getOAuthClient() {
   return new google.auth.OAuth2(
     process.env.GOOGLE_CLIENT_ID,
     process.env.GOOGLE_CLIENT_SECRET,
-    process.env.OAUTH_REDIRECT_URI
+    process.env.OAUTH_REDIRECT_URI // not used at runtime but required by constructor
   );
 }
 
-// ---- read tokens from ENV (preferred) or file (dev fallback) ----
-function readTokensFromEnv() {
-  try {
-    if (process.env.GOOGLE_TOKENS_BASE64) {
-      const json = Buffer.from(process.env.GOOGLE_TOKENS_B64, "base64").toString("utf8");
-      return JSON.parse(json);
-    }
-    if (process.env.GOOGLE_TOKENS) {
-      return JSON.parse(process.env.GOOGLE_TOKENS);
-    }
-  } catch (e) {
-    console.warn("Failed to parse GOOGLE_TOKENS(_B64):", e.message);
-  }
-  return null;
-}
-function readTokensFromFile() {
-  try { return JSON.parse(fs.readFileSync(TOKENS_PATH, "utf8")); }
-  catch { return null; }
-}
-function readTokens() {
-  return readTokensFromEnv() || readTokensFromFile();
-}
-
-// In production you can't mutate env vars; so when tokens refresh,
-// we print a base64 string you can copy into GOOGLE_TOKENS_B64.
-// Locally we also keep tokens.json up-to-date for convenience.
-function persistTokens(tokens) {
-  const b64 = Buffer.from(JSON.stringify(tokens)).toString("base64");
-  console.log("\n=== Google OAuth tokens updated ===");
-  console.log("Set env GOOGLE_TOKENS_B64 to this value:");
-  console.log(b64);
-  console.log("===================================\n");
-  try { fs.writeFileSync(TOKENS_PATH, JSON.stringify(tokens, null, 2)); } catch {}
-}
-
+/**
+ * Returns a google OAuth2 client that will auto-refresh access tokens
+ * using the refresh token from env.
+ */
 async function getAuthedClient() {
-  const oauth2Client = getOAuthClient();
-  const tokens = readTokens();
-  if (!tokens) throw new Error("NOT_CONNECTED"); // run /auth/google once
+  const oauth2 = getOAuthClient();
 
-  oauth2Client.setCredentials(tokens);
+  // 1) Prefer full tokens JSON (raw or base64) in env
+  const rawTokens = process.env.GOOGLE_TOKENS;
+  const base64Tokens = process.env.GOOGLE_TOKENS_BASE64;
+  let tokens = null;
 
-  // When Google gives us fresh tokens, let’s persist/log them
-  oauth2Client.on("tokens", (newTokens) => {
-    // newTokens may contain access_token and/or refresh_token
-    const merged = { ...tokens, ...newTokens }; // keep old refresh_token if not sent
-    persistTokens(merged);
-  });
+  if (rawTokens) {
+    try {
+      tokens = typeof rawTokens === "string" ? JSON.parse(rawTokens) : rawTokens;
+    } catch (e) {
+      throw new Error("Failed to parse GOOGLE_TOKENS JSON: " + e.message);
+    }
+  } else if (base64Tokens) {
+    try {
+      const decoded = Buffer.from(base64Tokens, "base64").toString("utf8");
+      tokens = JSON.parse(decoded);
+    } catch (e) {
+      throw new Error("Failed to parse GOOGLE_TOKENS_BASE64: " + e.message);
+    }
+  }
 
-  return oauth2Client;
+  if (tokens) {
+    oauth2.setCredentials(tokens);
+    // Validate by forcing a token fetch/refresh if possible
+    await oauth2.getAccessToken();
+    return oauth2;
+  }
+
+  // 2) Fallback: single refresh token in env
+  const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
+  if (refreshToken) {
+    oauth2.setCredentials({ refresh_token: refreshToken });
+    await oauth2.getAccessToken();
+    return oauth2;
+  }
+
+  throw new Error("Missing Google OAuth credentials: set GOOGLE_TOKENS (or GOOGLE_TOKENS_BASE64) or GOOGLE_REFRESH_TOKEN in env");
 }
 
-function getAuthUrl() {
-  const oauth2Client = getOAuthClient();
-  return oauth2Client.generateAuthUrl({
-    access_type: "offline",
-    prompt: "consent",
-    scope: scopes,
-  });
+/**
+ * If you only need the raw access token string (for custom fetch calls).
+ * Returns a short-lived access token minted from the refresh token.
+ */
+async function getAccessTokenFromRefresh() {
+  const oauth2 = getOAuthClient();
+  oauth2.setCredentials({ refresh_token: process.env.GOOGLE_REFRESH_TOKEN });
+
+  const { token } = await oauth2.getAccessToken(); // { token: 'ya29...' }
+  if (!token) throw new Error("Failed to obtain access token from refresh token");
+  return token;
 }
 
-async function exchangeCodeForTokens(code) {
-  const oauth2Client = getOAuthClient();
-  const { tokens } = await oauth2Client.getToken(code);
-  persistTokens(tokens);
-  return tokens;
+/** Convenience: ready-to-use Sheets client */
+async function getSheets() {
+  const auth = await getAuthedClient();
+  return google.sheets({ version: "v4", auth });
 }
 
-module.exports = {
-  getAuthUrl,
-  exchangeCodeForTokens,
-  getAuthedClient,
-};
+module.exports = { getAuthedClient, getAccessTokenFromRefresh, getSheets };

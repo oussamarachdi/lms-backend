@@ -1,16 +1,17 @@
 const { nanoid } = require("nanoid");
 const { appendRow } = require("../services/sheets");
+require("dotenv").config();
 
 const SHEET_PRE = process.env.SHEET_PRE || "Preorders";
 
+// Expected header row in the Google Sheet (A1:H1):
+// A: createdAt | B: id | C: name | D: productId | E: productTitle | F: price | G: quantity | H: phone
+
 async function createPreorder(req, res) {
   const { productId, productTitle, price, name, phone, nb } = req.body || {};
+  console.log("[/api/preorder] body =", req.body);
 
-  // Log incoming body for debugging
-  console.log("[createPreorder] incoming body:", JSON.stringify(req.body));
-
-  // Make nb optional (default to 1) since the frontend does not collect it
-  const quantity = nb != null ? nb : 1;
+  const quantity = nb != null ? Number(nb) : 1;
 
   const missing = [];
   if (!productId) missing.push("productId");
@@ -22,14 +23,25 @@ async function createPreorder(req, res) {
     return res.status(400).json({ ok: false, error: `Missing fields: ${missing.join(", ")}`, missing });
   }
 
-
   try {
-  const id = nanoid();
-  const createdAt = new Date().toISOString();
-  await appendRow(SHEET_PRE, [createdAt, id, name, productId, productTitle, Number(price), quantity, phone]);
-    res.json({ ok: true, id });
+    const id = nanoid();
+    const createdAt = new Date().toISOString();
+
+    await appendRow(SHEET_PRE, [
+      createdAt,
+      id,
+      name,
+      String(productId),
+      String(productTitle),
+      Number(price),
+      Number.isFinite(quantity) ? quantity : 1,
+      String(phone),
+    ]);
+
+    return res.json({ ok: true, id });
   } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
+    console.error("[/api/preorder] Sheets append failed:", e?.response?.data || e);
+    return res.status(500).json({ ok: false, error: e.message || "Sheets error" });
   }
 }
 

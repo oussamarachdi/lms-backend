@@ -1,5 +1,6 @@
 const { nanoid } = require("nanoid");
 const { getRows, appendRow, deleteRowById } = require("../services/sheets");
+require("dotenv").config();
 
 const SHEET_DG = process.env.SHEET_DG || "DareGossip";
 
