@@ -21,7 +21,7 @@ function getOAuthClient() {
 // ---- read tokens from ENV (preferred) or file (dev fallback) ----
 function readTokensFromEnv() {
   try {
-    if (process.env.GOOGLE_TOKENS_B64) {
+    if (process.env.GOOGLE_TOKENS_BASE64) {
       const json = Buffer.from(process.env.GOOGLE_TOKENS_B64, "base64").toString("utf8");
       return JSON.parse(json);
     }
